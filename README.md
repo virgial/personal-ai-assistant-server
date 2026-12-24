@@ -21,6 +21,18 @@ and Claude work with your mail and calendar. Everything requires a login.
 
 ![The webmail, with a message sent through the local mail server](docs/images/webmail.png)
 
+## Why I built this
+
+I wanted a secure space of my own, cut off from my other online accounts, that can
+run fully isolated. It lets you set up a fresh e-mail address and calendar — or
+several, if you need them — all on your own domain.
+
+You can then hand an AI assistant full control over that space, knowing it can
+reach nothing beyond it. The trade-off is real: whatever lands in the inbox
+becomes available to the assistant, and a badly managed AI could send spam in
+your name 😅. So wire up only skills and guardrails you have verified yourself,
+and write responsible prompts.
+
 ## What you get
 
 | Address | What | Built with |
