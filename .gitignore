@@ -1,0 +1,26 @@
+# Secrets
+.env
+.env.*
+!.env.example
+nginx/auth/
+
+# Runtime state
+data/
+certs/
+nginx/certbot/
+pai-backup-*.tgz
+
+# Rendered by scripts/render_nginx.sh
+nginx/conf.d/pai.conf
+
+# Python / Node
+__pycache__/
+*.pyc
+.venv/
+node_modules/
+
+# Local
+HANDOFF.md
+docker-compose.override.yml
+.DS_Store
+.claude/settings.local.json

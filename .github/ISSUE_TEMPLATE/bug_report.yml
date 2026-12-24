@@ -1,0 +1,36 @@
+name: Bug report
+description: Something does not work
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Remove passwords, domains and e-mail addresses. For a vulnerability, use the Security tab instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where does it run?
+      options: [Local (--local), Server]
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Operating system and `docker compose version`
+  - type: textarea
+    id: logs
+    attributes:
+      label: Output of `docker compose ps` and relevant logs
+      render: text

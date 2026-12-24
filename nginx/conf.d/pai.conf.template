@@ -1,0 +1,153 @@
+# Personal AI Assistant Server - rendered by scripts/render_nginx.sh
+# Upstreams are variables so nginx looks them up per request through Docker's
+# DNS: it starts while a service is down and follows recreated containers.
+resolver 127.0.0.11 valid=10s ipv6=off;
+
+ssl_certificate     /etc/letsencrypt/live/$primary_domain/fullchain.pem;
+ssl_certificate_key /etc/letsencrypt/live/$primary_domain/privkey.pem;
+
+# Closed by default: every hostname needs this login. Only a service that has a
+# login of its own may set "auth_basic off".
+auth_basic "Personal AI Assistant Server";
+auth_basic_user_file /etc/nginx/auth/manage;
+
+server {
+    listen 80 default_server;
+    location /.well-known/acme-challenge/ {
+        auth_basic off;  # Let's Encrypt validation, no data
+        root /var/www/certbot;
+    }
+    location / { return 301 https://$host$request_uri; }
+}
+
+# Refuse hostnames we do not serve
+server {
+    listen 443 ssl default_server;
+    ssl_reject_handshake on;
+}
+
+# --- Bulwark webmail ---
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name webmail.$primary_domain;
+    include /etc/nginx/snippets/proxy.conf;
+    auth_basic off;  # has its own login
+
+    # public booking and poll pages would work without a login
+    location ~* ^/([a-z-]+/)?(book|poll)(/|$) { return 403; }
+    location ~* ^/api/(booking-pages|meeting-polls|metrics)(/|$) { return 403; }
+
+    location / {
+        set $upstream http://bulwark:3000;
+        proxy_pass $upstream;
+    }
+}
+
+# --- imap-mcp gateway ---
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name mcp.$primary_domain;
+    include /etc/nginx/snippets/proxy.conf;
+    auth_basic off;  # has its own login
+
+    # links that give anyone a mail attachment for 15 minutes
+    location /api/attachments/ { return 403; }
+
+    location / {
+        # required for the streamable HTTP MCP transport
+        proxy_buffering off;
+        proxy_read_timeout 1h;
+        set $upstream http://imap-mcp:3000;
+        proxy_pass $upstream;
+    }
+}
+
+# --- ZITADEL (API/console and the separate login app) ---
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name auth.$primary_domain;
+    include /etc/nginx/snippets/proxy.conf;
+    auth_basic off;  # this is the login itself
+
+    location /ui/v2/login {
+        set $upstream http://zitadel-login:3000;
+        proxy_pass $upstream;
+    }
+
+    location / {
+        set $upstream http://zitadel:8080;
+        proxy_pass $upstream;
+    }
+}
+
+# --- Stalwart admin WebUI + JMAP/CalDAV ---
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name mail.$primary_domain;
+    include /etc/nginx/snippets/proxy.conf;
+    auth_basic off;  # has its own login
+
+    # Pages for visitors without an account: booking, polls, video links and
+    # answering invitations. Replying to an invitation by e-mail still works.
+    location ~* ^/(book|poll|video|(calendar/)?rsvp)(/|$) { return 403; }
+    location ~* ^/api/(booking|poll|rsvp)(/|$) { return 403; }
+
+    location / {
+        set $upstream http://stalwart:8080;
+        proxy_pass $upstream;
+    }
+}
+
+# --- Paperless-ngx ---
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name docs.$primary_domain;
+    include /etc/nginx/snippets/proxy.conf;
+    auth_basic off;  # has its own login
+
+    # share links show documents without a login
+    location /share/ { return 403; }
+
+    location / {
+        set $upstream http://paperless:8000;
+        proxy_pass $upstream;
+    }
+}
+
+# --- SearXNG ---
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name search.$primary_domain;
+    include /etc/nginx/snippets/proxy.conf;
+    # own user, so that searching does not need the manage password
+    auth_basic_user_file /etc/nginx/auth/search;
+    proxy_set_header Authorization "";
+
+    location / {
+        set $upstream http://searxng:8080;
+        proxy_pass $upstream;
+    }
+}
+
+# --- manage: controls the Docker host, so every path needs a login ---
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name manage.$primary_domain;
+    include /etc/nginx/snippets/proxy.conf;
+
+    # the app does not need the password
+    proxy_set_header Authorization "";
+
+    location / {
+        proxy_read_timeout 10m;
+        set $upstream http://manage:8000;
+        proxy_pass $upstream;
+    }
+}

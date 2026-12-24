@@ -1,0 +1,277 @@
+# Personal AI Assistant Server - one VM, one compose, your own mail + calendar + AI gateway.
+# Run ./scripts/setup.sh before the first `docker compose up -d --build`, then
+# finish at https://manage.${PRIMARY_DOMAIN}/install.
+
+name: personal-ai-assistant-server
+
+services:
+  # ---------- reverse proxy ----------
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    # reload twice a day to pick up renewed certificates
+    command: >
+      /bin/sh -c '(while sleep 12h; do nginx -s reload; done) &
+      exec nginx -g "daemon off;"'
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/conf.d:/etc/nginx/conf.d:ro
+      - ./nginx/snippets:/etc/nginx/snippets:ro
+      - ./nginx/auth:/etc/nginx/auth:ro
+      - ./certs:/etc/letsencrypt:ro
+      - ./nginx/certbot:/var/www/certbot:ro
+    networks:
+      edge:
+        # containers reach the login without leaving the host
+        aliases:
+          - auth.${PRIMARY_DOMAIN}
+      admin:
+        # lets manage read the DKIM keys without sharing a network with Stalwart
+        aliases:
+          - mail.${PRIMARY_DOMAIN}
+
+  # renewal only; scripts/setup.sh requests the first certificate
+  certbot:
+    image: certbot/certbot:latest
+    restart: unless-stopped
+    volumes:
+      - ./certs:/etc/letsencrypt
+      - ./nginx/certbot:/var/www/certbot
+      - ./certbot/deploy-hook.sh:/deploy-hook.sh:ro
+    entrypoint: >
+      /bin/sh -c 'trap exit TERM;
+      while :; do certbot renew --webroot -w /var/www/certbot --quiet;
+      sleep 12h & wait $${!}; done'
+    networks: [edge]
+
+  # ---------- mail server (IMAP + SMTP + JMAP + CalDAV) ----------
+  stalwart:
+    image: stalwartlabs/stalwart:${STALWART_TAG:-v1}
+    restart: unless-stopped
+    ports:
+      - "25:25"       # SMTP
+      - "465:465"     # SMTPS
+      - "993:993"     # IMAPS
+      - "995:995"     # POP3S
+    environment:
+      - STALWART_RECOVERY_ADMIN=admin:${STALWART_ADMIN_SECRET}
+      - STALWART_HOSTNAME=mail.${PRIMARY_DOMAIN}
+      - STALWART_PUBLIC_URL=https://mail.${PRIMARY_DOMAIN}
+    volumes:
+      - ${DATA_DIR:-./data}/stalwart/etc:/etc/stalwart
+      - ${DATA_DIR:-./data}/stalwart/data:/var/lib/stalwart
+      # copied here by certbot/deploy-hook.sh
+      - ./certs/stalwart:/certs:ro
+    networks:
+      edge:
+        # Containers talk to Stalwart itself: it serves HTTPS as well as IMAP
+        # and SMTP on this name, nginx only HTTPS.
+        aliases:
+          - mail.${PRIMARY_DOMAIN}
+      internal:
+
+  # ---------- webmail (mail + calendar + contacts + files, JMAP) ----------
+  bulwark:
+    image: ghcr.io/bulwarkmail/webmail:${BULWARK_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      - JMAP_SERVER_URL=https://mail.${PRIMARY_DOMAIN}
+      - BOOKING_PAGES_ENABLED=false
+      - MEETING_POLLS_ENABLED=false
+    volumes:
+      - ${DATA_DIR:-./data}/bulwark:/app/data
+    networks: [edge, internal]
+
+  # ---------- AI gateway (MCP) ----------
+  imap-mcp:
+    # upstream publishes no image, so build a pinned commit
+    image: pai/imap-mcp:local
+    build:
+      context: https://github.com/mcquenji/imap-mcp.git#${IMAP_MCP_REF:-main}
+      args:
+        NEXT_PUBLIC_APP_URL: https://mcp.${PRIMARY_DOMAIN}
+    restart: unless-stopped
+    environment:
+      - NEXT_PUBLIC_APP_URL=https://mcp.${PRIMARY_DOMAIN}
+      - AUTH_URL=https://mcp.${PRIMARY_DOMAIN}
+      - AUTH_SECRET=${SERVICE_REALBASE64_32_AUTH}
+      - AUTH_ZITADEL_ISSUER=https://auth.${PRIMARY_DOMAIN}
+      - AUTH_ZITADEL_ID=${AUTH_ZITADEL_ID}
+      - AUTH_ZITADEL_SECRET=${AUTH_ZITADEL_SECRET}
+      - MCP_MASTER_KEY=${SERVICE_REALBASE64_32_MCPMASTER}
+      - DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${IMAP_MCP_DB}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [edge, internal]
+
+  # ---------- identity provider ----------
+  zitadel:
+    image: ghcr.io/zitadel/zitadel:${ZITADEL_TAG:-v4.23.2}
+    restart: unless-stopped
+    user: "0"
+    command: start-from-init --masterkey "${ZITADEL_MASTERKEY}"
+    environment:
+      ZITADEL_EXTERNALDOMAIN: auth.${PRIMARY_DOMAIN}
+      ZITADEL_EXTERNALPORT: 443
+      ZITADEL_EXTERNALSECURE: "true"
+      # nginx terminates TLS; the healthcheck needs this too
+      ZITADEL_TLS_ENABLED: "false"
+      ZITADEL_DATABASE_POSTGRES_HOST: postgres
+      ZITADEL_DATABASE_POSTGRES_PORT: 5432
+      ZITADEL_DATABASE_POSTGRES_DATABASE: ${ZITADEL_DB}
+      ZITADEL_DATABASE_POSTGRES_USER_USERNAME: ${POSTGRES_USER}
+      ZITADEL_DATABASE_POSTGRES_USER_PASSWORD: ${POSTGRES_PASSWORD}
+      ZITADEL_DATABASE_POSTGRES_USER_SSL_MODE: disable
+      ZITADEL_DATABASE_POSTGRES_ADMIN_USERNAME: ${POSTGRES_USER}
+      ZITADEL_DATABASE_POSTGRES_ADMIN_PASSWORD: ${POSTGRES_PASSWORD}
+      ZITADEL_DATABASE_POSTGRES_ADMIN_SSL_MODE: disable
+      # First boot only: the human admin, plus two service accounts whose
+      # tokens are written to /pat for the manage wizard and the login app.
+      # Strangers must not be able to create an account; add users in the console
+      ZITADEL_DEFAULTINSTANCE_LOGINPOLICY_ALLOWREGISTER: "false"
+      ZITADEL_DEFAULTINSTANCE_RESTRICTIONS_DISALLOWPUBLICORGREGISTRATION: "true"
+      ZITADEL_FIRSTINSTANCE_ORG_NAME: personal-ai
+      ZITADEL_FIRSTINSTANCE_ORG_HUMAN_USERNAME: ${ADMIN_EMAIL}
+      ZITADEL_FIRSTINSTANCE_ORG_HUMAN_EMAIL_ADDRESS: ${ADMIN_EMAIL}
+      ZITADEL_FIRSTINSTANCE_ORG_HUMAN_PASSWORD: ${ZITADEL_ADMIN_PASSWORD}
+      ZITADEL_FIRSTINSTANCE_PATPATH: /pat/setup/pai-setup.pat
+      ZITADEL_FIRSTINSTANCE_ORG_MACHINE_MACHINE_USERNAME: pai-setup
+      ZITADEL_FIRSTINSTANCE_ORG_MACHINE_MACHINE_NAME: pai-setup
+      ZITADEL_FIRSTINSTANCE_ORG_MACHINE_PAT_EXPIRATIONDATE: "2099-01-01T00:00:00Z"
+      ZITADEL_FIRSTINSTANCE_LOGINCLIENTPATPATH: /pat/login/login-client.pat
+      ZITADEL_FIRSTINSTANCE_ORG_LOGINCLIENT_MACHINE_USERNAME: login-client
+      ZITADEL_FIRSTINSTANCE_ORG_LOGINCLIENT_MACHINE_NAME: login-client
+      ZITADEL_FIRSTINSTANCE_ORG_LOGINCLIENT_PAT_EXPIRATIONDATE: "2099-01-01T00:00:00Z"
+      ZITADEL_DEFAULTINSTANCE_FEATURES_LOGINV2_REQUIRED: "true"
+      ZITADEL_DEFAULTINSTANCE_FEATURES_LOGINV2_BASEURI: https://auth.${PRIMARY_DOMAIN}/ui/v2/login/
+      ZITADEL_OIDC_DEFAULTLOGINURLV2: https://auth.${PRIMARY_DOMAIN}/ui/v2/login/login?authRequest=
+      ZITADEL_OIDC_DEFAULTLOGOUTURLV2: https://auth.${PRIMARY_DOMAIN}/ui/v2/login/logout?post_logout_redirect=
+    healthcheck:
+      test: ["CMD", "/app/zitadel", "ready"]
+      interval: 10s
+      timeout: 30s
+      retries: 12
+      start_period: 60s
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ${DATA_DIR:-./data}/zitadel-pat:/pat
+    networks: [edge, internal, admin]
+
+  # ZITADEL v4 ships its login pages as a separate app
+  zitadel-login:
+    image: ghcr.io/zitadel/zitadel-login:${ZITADEL_TAG:-v4.23.2}
+    restart: unless-stopped
+    user: "0"
+    environment:
+      ZITADEL_API_URL: http://zitadel:8080
+      NEXT_PUBLIC_BASE_PATH: /ui/v2/login
+      ZITADEL_SERVICE_USER_TOKEN_FILE: /pat/login-client.pat
+      ZITADEL_SESSION_COOKIE_SECRET: ${ZITADEL_LOGIN_COOKIE_SECRET}
+      CUSTOM_REQUEST_HEADERS: Host:auth.${PRIMARY_DOMAIN},X-Forwarded-Proto:https
+    depends_on:
+      zitadel:
+        condition: service_healthy
+    volumes:
+      - ${DATA_DIR:-./data}/zitadel-pat/login:/pat:ro
+    networks: [edge, internal]
+
+  # ---------- database (ZITADEL + imap-mcp + Paperless) ----------
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_DB=${POSTGRES_DB}
+      - IMAP_MCP_DB=${IMAP_MCP_DB}
+      - PAPERLESS_DB=${PAPERLESS_DB}
+    volumes:
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+      - ${DATA_DIR:-./data}/postgres:/var/lib/postgresql/data
+    healthcheck:
+      # over TCP, because the socket already answers while the init scripts run
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${POSTGRES_USER}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [internal]
+
+  # ---------- setup wizard + credential manager ----------
+  manage:
+    build: ./manage
+    restart: unless-stopped
+    environment:
+      - PRIMARY_DOMAIN=${PRIMARY_DOMAIN}
+      - COMPOSE_DIR=${PROJECT_DIR}
+      - INSTALL_LOCK=/data/installed.lock
+    volumes:
+      # The socket makes this container root-equivalent on the host. It is only
+      # on the admin network, and nginx puts basic auth in front of it.
+      - /var/run/docker.sock:/var/run/docker.sock
+      # same path as on the host, so compose resolves ./ mounts correctly
+      - ${PROJECT_DIR}:${PROJECT_DIR}
+      - ./data:/data
+      - ${DATA_DIR:-./data}/zitadel-pat/setup:/pat
+    networks: [admin]
+
+  # ---------- document management (OCR, full-text search) ----------
+  redis:
+    image: valkey/valkey:8-alpine
+    restart: unless-stopped
+    networks: [internal]
+
+  paperless:
+    image: ghcr.io/paperless-ngx/paperless-ngx:${PAPERLESS_TAG:-latest}
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+    environment:
+      - PAPERLESS_REDIS=redis://redis:6379
+      - PAPERLESS_DBHOST=postgres
+      - PAPERLESS_DBENGINE=postgresql
+      - PAPERLESS_DBNAME=${PAPERLESS_DB}
+      - PAPERLESS_DBUSER=${POSTGRES_USER}
+      - PAPERLESS_DBPASS=${POSTGRES_PASSWORD}
+      - PAPERLESS_URL=https://docs.${PRIMARY_DOMAIN}
+      - PAPERLESS_SECRET_KEY=${PAPERLESS_SECRET_KEY}
+      - PAPERLESS_ACCOUNT_ALLOW_SIGNUPS=false
+      - PAPERLESS_SOCIALACCOUNT_ALLOW_SIGNUPS=false
+      - PAPERLESS_ADMIN_USER=admin
+      - PAPERLESS_ADMIN_PASSWORD=${PAPERLESS_ADMIN_PASSWORD}
+      - PAPERLESS_ADMIN_MAIL=${ADMIN_EMAIL}
+      - PAPERLESS_TRUSTED_PROXIES=172.16.0.0/12
+      - PAPERLESS_TIME_ZONE=Europe/Amsterdam
+      # LANGUAGES installs what the image lacks, LANGUAGE selects
+      - PAPERLESS_OCR_LANGUAGES=nld
+      - PAPERLESS_OCR_LANGUAGE=nld+eng
+    volumes:
+      - ${DATA_DIR:-./data}/paperless/data:/usr/src/paperless/data
+      - ${DATA_DIR:-./data}/paperless/media:/usr/src/paperless/media
+      - ${DATA_DIR:-./data}/paperless/consume:/usr/src/paperless/consume
+      - ${DATA_DIR:-./data}/paperless/export:/usr/src/paperless/export
+    networks: [edge, internal]
+
+  # ---------- self-hosted metasearch ----------
+  searxng:
+    image: searxng/searxng:${SEARXNG_TAG:-latest}
+    restart: unless-stopped
+    volumes:
+      - ${DATA_DIR:-./data}/searxng:/etc/searxng
+    environment:
+      - SEARXNG_BASE_URL=https://search.${PRIMARY_DOMAIN}/
+    networks: [edge, internal]
+
+networks:
+  edge:
+  # nginx, manage and zitadel only: manage itself has no login
+  admin:
+  internal:
+    internal: true

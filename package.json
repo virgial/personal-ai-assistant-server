@@ -1,0 +1,23 @@
+{
+  "name": "personal-ai-assistant-server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Self-hosted mail, calendar and AI gateway on one VM with one docker compose",
+  "license": "MIT",
+  "repository": "github:virgial/personal-ai-assistant-server",
+  "scripts": {
+    "setup": "./scripts/setup.sh",
+    "check": "npm run check:compose && npm run check:env && npm run check:python && npm run check:shell",
+    "check:compose": "docker compose --env-file .env.example config -q",
+    "check:python": "python3 -c \"import ast; [ast.parse(open(f'manage/{f}.py').read()) for f in ('app', 'dns_records', 'test_app')]\"",
+    "check:shell": "for f in scripts/*.sh certbot/*.sh postgres/init/*.sh; do bash -n \"$f\" || exit 1; done",
+    "check:access": "./scripts/check_access.sh",
+    "nginx:render": "./scripts/render_nginx.sh",
+    "up": "docker compose up -d --build",
+    "down": "docker compose down",
+    "logs": "docker compose logs -f",
+    "manage:rebuild": "docker compose up -d --build manage",
+    "test": "docker build -q -t pai/manage-test ./manage && docker run --rm -v \"$PWD/manage/test_app.py:/app/test_app.py:ro\" pai/manage-test python -m unittest -v test_app",
+    "check:env": "! grep -nE '^[A-Z0-9_]+=.*#' .env.example"
+  }
+}
