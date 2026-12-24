@@ -11,7 +11,9 @@ This is an early preview maintained in spare time. Only the latest version on
 The stack has had a local security pass: secret and dependency scans, and a
 penetration test from outside (no login) and from a compromised container. Open
 relay is closed, services run with non-superuser per-service database logins,
-and no service can read another's data. One known residual: a compromised
+and no service can read another's data. Web scanners (OWASP ZAP baseline and
+Nikto) found only low-severity, app-level header notes; information-leak and
+duplicate headers at the proxy were fixed. One known residual: a compromised
 internet-facing container shares the internal network with the databases and
 can reach their ports, but not log in to another service's database.
 
