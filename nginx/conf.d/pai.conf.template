@@ -2,6 +2,11 @@
 # Upstreams are variables so nginx looks them up per request through Docker's
 # DNS: it starts while a service is down and follows recreated containers.
 resolver 127.0.0.11 valid=10s ipv6=off;
+server_tokens off;
+
+# One shared login attempt zone, ~50 tries then throttled (the manage password
+# controls the whole server, so slow brute force down).
+limit_req_zone $binary_remote_addr zone=login:10m rate=1r/s;
 
 ssl_certificate     /etc/letsencrypt/live/$primary_domain/fullchain.pem;
 ssl_certificate_key /etc/letsencrypt/live/$primary_domain/privkey.pem;
@@ -141,6 +146,7 @@ server {
     http2 on;
     server_name manage.$primary_domain;
     include /etc/nginx/snippets/proxy.conf;
+    limit_req zone=login burst=10 nodelay;
 
     # the app does not need the password
     proxy_set_header Authorization "";

@@ -74,5 +74,17 @@ else
   failed=1
 fi
 
+# Security headers on a sample hostname
+headers=$(curl -sk -m 30 -D - -o /dev/null -u x:x \
+  --resolve "manage.$domain:$port:127.0.0.1" "https://manage.$domain:$port/")
+for h in Strict-Transport-Security X-Frame-Options X-Content-Type-Options; do
+  if grep -iq "^$h:" <<<"$headers"; then
+    echo "ok    header $h present"
+  else
+    echo "FAIL  header $h missing"
+    failed=1
+  fi
+done
+
 [ "$failed" = 0 ] && echo "Everything requires a login." || echo "Access check FAILED" >&2
 exit "$failed"

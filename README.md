@@ -112,6 +112,10 @@ lives in one directory, `DATA_DIR`, which you can put on a separate disk.
   gateway, and public booking, poll, video and invitation pages are blocked.
 - **Verifiable.** `scripts/check_access.sh` tries to get in without a login.
 - **Encrypted credentials.** The AI gateway encrypts stored mail passwords.
+- **Separated databases.** Each service has its own database login that cannot
+  read another's data, so one compromised service does not expose the rest.
+- **Hardened edges.** HSTS and other security headers on every response, the
+  login is rate-limited, and Redis needs a password.
 
 Good to know:
 

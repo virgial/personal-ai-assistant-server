@@ -101,7 +101,7 @@ services:
       - AUTH_ZITADEL_ID=${AUTH_ZITADEL_ID}
       - AUTH_ZITADEL_SECRET=${AUTH_ZITADEL_SECRET}
       - MCP_MASTER_KEY=${SERVICE_REALBASE64_32_MCPMASTER}
-      - DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${IMAP_MCP_DB}
+      - DATABASE_URL=postgresql://imap_mcp:${IMAP_MCP_DB_PASSWORD}@postgres:5432/${IMAP_MCP_DB}
     depends_on:
       postgres:
         condition: service_healthy
@@ -122,11 +122,12 @@ services:
       ZITADEL_DATABASE_POSTGRES_HOST: postgres
       ZITADEL_DATABASE_POSTGRES_PORT: 5432
       ZITADEL_DATABASE_POSTGRES_DATABASE: ${ZITADEL_DB}
-      ZITADEL_DATABASE_POSTGRES_USER_USERNAME: ${POSTGRES_USER}
-      ZITADEL_DATABASE_POSTGRES_USER_PASSWORD: ${POSTGRES_PASSWORD}
+      ZITADEL_DATABASE_POSTGRES_USER_USERNAME: zitadel
+      ZITADEL_DATABASE_POSTGRES_USER_PASSWORD: ${ZITADEL_DB_PASSWORD}
       ZITADEL_DATABASE_POSTGRES_USER_SSL_MODE: disable
-      ZITADEL_DATABASE_POSTGRES_ADMIN_USERNAME: ${POSTGRES_USER}
-      ZITADEL_DATABASE_POSTGRES_ADMIN_PASSWORD: ${POSTGRES_PASSWORD}
+      # owns its database, so it needs no superuser for migrations
+      ZITADEL_DATABASE_POSTGRES_ADMIN_USERNAME: zitadel
+      ZITADEL_DATABASE_POSTGRES_ADMIN_PASSWORD: ${ZITADEL_DB_PASSWORD}
       ZITADEL_DATABASE_POSTGRES_ADMIN_SSL_MODE: disable
       # First boot only: the human admin, plus two service accounts whose
       # tokens are written to /pat for the manage wizard and the login app.
@@ -180,6 +181,23 @@ services:
       - ${DATA_DIR:-./data}/zitadel-pat/login:/pat:ro
     networks: [edge, internal]
 
+  # One-shot: ZITADEL creates its own database, so this removes the default
+  # "any role may connect" from it once ZITADEL is up. Runs on every start and
+  # does nothing the second time.
+  db-harden:
+    image: postgres:16-alpine
+    restart: "no"
+    environment:
+      - PGPASSWORD=${ZITADEL_DB_PASSWORD}
+    entrypoint:
+      - sh
+      - -c
+      - 'psql -h postgres -U zitadel -d zitadel -c "REVOKE CONNECT ON DATABASE zitadel FROM PUBLIC"'
+    depends_on:
+      zitadel:
+        condition: service_healthy
+    networks: [internal]
+
   # ---------- database (ZITADEL + imap-mcp + Paperless) ----------
   postgres:
     image: postgres:16-alpine
@@ -188,8 +206,12 @@ services:
       - POSTGRES_USER=${POSTGRES_USER}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
       - POSTGRES_DB=${POSTGRES_DB}
+      - ZITADEL_DB=${ZITADEL_DB}
+      - ZITADEL_DB_PASSWORD=${ZITADEL_DB_PASSWORD}
       - IMAP_MCP_DB=${IMAP_MCP_DB}
+      - IMAP_MCP_DB_PASSWORD=${IMAP_MCP_DB_PASSWORD}
       - PAPERLESS_DB=${PAPERLESS_DB}
+      - PAPERLESS_DB_PASSWORD=${PAPERLESS_DB_PASSWORD}
     volumes:
       - ./postgres/init:/docker-entrypoint-initdb.d:ro
       - ${DATA_DIR:-./data}/postgres:/var/lib/postgresql/data
@@ -223,6 +245,7 @@ services:
   redis:
     image: valkey/valkey:8-alpine
     restart: unless-stopped
+    command: ["valkey-server", "--requirepass", "${REDIS_PASSWORD}"]
     networks: [internal]
 
   paperless:
@@ -234,12 +257,12 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      - PAPERLESS_REDIS=redis://redis:6379
+      - PAPERLESS_REDIS=redis://:${REDIS_PASSWORD}@redis:6379
       - PAPERLESS_DBHOST=postgres
       - PAPERLESS_DBENGINE=postgresql
       - PAPERLESS_DBNAME=${PAPERLESS_DB}
-      - PAPERLESS_DBUSER=${POSTGRES_USER}
-      - PAPERLESS_DBPASS=${POSTGRES_PASSWORD}
+      - PAPERLESS_DBUSER=paperless
+      - PAPERLESS_DBPASS=${PAPERLESS_DB_PASSWORD}
       - PAPERLESS_URL=https://docs.${PRIMARY_DOMAIN}
       - PAPERLESS_SECRET_KEY=${PAPERLESS_SECRET_KEY}
       - PAPERLESS_ACCOUNT_ALLOW_SIGNUPS=false
