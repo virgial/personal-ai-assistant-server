@@ -27,8 +27,14 @@ Add these at the company where you manage your domain:
 | A | `search` | your server's IP address |
 
 The mail records (MX, SPF, DKIM and DMARC) follow in step 5, because the server
-has to create the DKIM keys first. Check that the addresses work before you
-continue; this must print your server's IP address:
+has to create the DKIM keys first.
+
+**Reverse DNS (PTR).** Set this at your *server* provider (not at your domain
+provider): point the server's IP address to `mail.yourdomain.tld`. Many mail
+services distrust or spam-file mail from an address without it.
+
+Check that the addresses work before you continue; this must print your server's
+IP address:
 
 ```bash
 getent hosts manage.yourdomain.tld

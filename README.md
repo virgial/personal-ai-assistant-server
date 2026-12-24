@@ -66,6 +66,8 @@ You need:
 - a domain name whose DNS records you can change
 - open ports 22, 25, 80, 443, 465, 993 and 995. Many providers block port 25
   until you ask them to open it.
+- reverse DNS (PTR) for the server's IP, set at your server provider, pointing
+  to `mail.yourdomain.tld` — mail is distrusted without it.
 
 In short:
 
